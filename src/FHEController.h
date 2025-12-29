@@ -46,14 +46,21 @@ public:
      */
     void generate_bootstrapping_keys(int bootstrap_slots);
     void generate_rotation_keys(vector<int> rotations, bool serialize = false, string filename = "");
+    void generate_lazy_rotation_keys(vector<int> rotations, bool serialize = false, string filename = "");
     void generate_bootstrapping_and_rotation_keys(vector<int> rotations,
                                                   int bootstrap_slots,
                                                   bool serialize,
                                                   const string& filename);
+    void generate_bootstrapping_and_lazy_rotation_keys(vector<int> rotations,
+                                                       int bootstrap_slots,
+                                                       bool serialize,
+                                                       const string& filename);
 
 
     void load_bootstrapping_and_rotation_keys(const string& filename, int bootstrap_slots, bool verbose);
     void load_rotation_keys(const string& filename, bool verbose);
+    void load_bootstrapping_and_lazy_rotation_keys(const string& filename, int bootstrap_slots, bool verbose);
+    void load_lazy_rotation_keys(const string& filename, bool verbose);
     void clear_bootstrapping_and_rotation_keys(int bootstrap_num_slots);
     void clear_rotation_keys();
     void clear_context(int bootstrapping_key_slots);
@@ -80,6 +87,15 @@ public:
     Ctxt bootstrap(const Ctxt& c, int precision, bool timing = false);
     Ctxt relu(const Ctxt& c, double scale, bool timing = false);
     Ctxt relu_wide(const Ctxt& c, double a, double b, int degree, double scale, bool timing = false);
+
+    // Lazy versions (for batched key switching)
+    Ctxt add_lazy(const Ctxt& c1, const Ctxt& c2);
+    Ctxt mult_lazy(const Ctxt& c, double d);
+    Ctxt mult_lazy(const Ctxt& c, const Ptxt& p);
+    Ctxt bootstrap_lazy(const Ctxt& c, bool timing = false);
+    Ctxt bootstrap_lazy(const Ctxt& c, int precision, bool timing = false);
+    Ctxt relu_lazy(const Ctxt& c, double scale, bool timing = false);
+    Ctxt relu_wide_lazy(const Ctxt& c, double a, double b, int degree, double scale, bool timing = false);
 
     /*
      * I/O
@@ -114,6 +130,24 @@ public:
     Ctxt convbn1632sxV2(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
     Ctxt convbn1632dxV2(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
 
+    // Lazy versions (for batched key switching)
+    Ctxt convbn_initial_lazy(const Ctxt &in, double scale = 0.5, bool timing = false);
+    Ctxt convbn_lazy(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
+    Ctxt convbn2_lazy(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
+    Ctxt convbn3_lazy(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
+    vector<Ctxt> convbn1632sx_lazy(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
+    vector<Ctxt> convbn1632dx_lazy(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
+    vector<Ctxt> convbn3264sx_lazy(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
+    vector<Ctxt> convbn3264dx_lazy(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
+    Ctxt downsample1024to256_lazy(const Ctxt& c1, const Ctxt& c2);
+    Ctxt downsample256to64_lazy(const Ctxt &c1, const Ctxt &c2);
+    Ctxt rotsum_lazy(const Ctxt &in, int slots);
+    Ctxt rotsum_padded_lazy(const Ctxt &in, int slots);
+    Ctxt repeat_lazy(const Ctxt &in, int slots);
+    Ctxt convbnV2_lazy(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
+    Ctxt convbn1632sxV2_lazy(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
+    Ctxt convbn1632dxV2_lazy(const Ctxt &in, int layer, int n, double scale = 0.5, bool timing = false);
+
 
     /*
      * Masking things
@@ -133,6 +167,7 @@ public:
 
     int relu_degree = 119;
     string parameters_folder = "NO_FOLDER";
+    KeySwitchTechnique key_switch_technique = HYBRID;  // Default to HYBRID
 
 private:
     KeyPair<DCRTPoly> key_pair;

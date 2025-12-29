@@ -6,6 +6,7 @@
 #define LOWMEMORYFHERESNET20_UTILS_H
 
 #include <iostream>
+#include <iomanip>
 #include <openfhe.h>
 
 #define YELLOW_TEXT "\033[1;33m"
@@ -84,6 +85,20 @@ namespace utils {
         } else {
             cout << "⌛(" << title << "): " << YELLOW_TEXT << mins.count() << "." << secs.count() << ":" << ms.count() << RESET_COLOR << endl;
         }
+    }
+
+    static inline double get_duration_seconds(chrono::time_point<steady_clock, nanoseconds> start) {
+        auto ms = duration_cast<milliseconds>(steady_clock::now() - start);
+        return ms.count() / 1000.0;
+    }
+
+    static inline void print_duration_seconds(chrono::time_point<steady_clock, nanoseconds> start, const string &title) {
+        double seconds = get_duration_seconds(start);
+        cout << title << ": " << fixed << setprecision(2) << seconds << " sec" << endl;
+    }
+
+    static inline void print_average_seconds(const string &title, double avg_seconds) {
+        cout << title << " (average): " << fixed << setprecision(2) << avg_seconds << " sec" << endl;
     }
 
     static inline vector<double> read_values_from_file(const string& filename, double scale = 1) {

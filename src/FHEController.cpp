@@ -10,8 +10,8 @@ void FHEController::generate_context(bool serialize) {
     num_slots = 1 << 14;
 
     parameters.SetSecretKeyDist(SPARSE_TERNARY);
-    parameters.SetSecurityLevel(lbcrypto::HEStd_128_classic);
-    //parameters.SetSecurityLevel(lbcrypto::HEStd_NotSet);
+    // parameters.SetSecurityLevel(lbcrypto::HEStd_128_classic);
+    parameters.SetSecurityLevel(lbcrypto::HEStd_NotSet);
     parameters.SetNumLargeDigits(3); //d_{num} Se lo riduci, aumenti il logQP, se lo aumenti, aumenti memori
     parameters.SetRingDim(1 << 16);
     parameters.SetBatchSize(num_slots);
@@ -27,12 +27,14 @@ void FHEController::generate_context(bool serialize) {
     parameters.SetScalingModSize(dcrtBits);
     parameters.SetScalingTechnique(rescaleTech);
     parameters.SetFirstModSize(firstMod);
+    parameters.SetKeySwitchTechnique(key_switch_technique);
+    std::cout << "Using Keyswitching Technique: " << key_switch_technique << std::endl;
 
     uint32_t approxBootstrapDepth = 4 + 4;
 
     uint32_t levelsUsedBeforeBootstrap = 10;
 
-    circuit_depth = levelsUsedBeforeBootstrap + FHECKKSRNS::GetBootstrapDepth(approxBootstrapDepth, level_budget, SPARSE_TERNARY);
+    circuit_depth = levelsUsedBeforeBootstrap + FHECKKSRNS::GetBootstrapDepth(approxBootstrapDepth, level_budget, SPARSE_TERNARY) + 1;
 
     cout << endl << "Ciphertexts depth: " << circuit_depth << ", available multiplications: " << levelsUsedBeforeBootstrap - 2 << endl;
 
@@ -101,7 +103,8 @@ void FHEController::generate_context(int log_ring, int log_scale, int log_primes
     num_slots = 1 << 14;
 
     parameters.SetSecretKeyDist(SPARSE_TERNARY);
-    parameters.SetSecurityLevel(lbcrypto::HEStd_128_classic);
+    // parameters.SetSecurityLevel(lbcrypto::HEStd_128_classic);
+    parameters.SetSecurityLevel(lbcrypto::HEStd_NotSet);
     parameters.SetNumLargeDigits(digits_hks);
     parameters.SetRingDim(1 << log_ring);
     parameters.SetBatchSize(num_slots);
@@ -117,6 +120,8 @@ void FHEController::generate_context(int log_ring, int log_scale, int log_primes
     parameters.SetScalingModSize(dcrtBits);
     parameters.SetScalingTechnique(FLEXIBLEAUTO);
     parameters.SetFirstModSize(firstMod);
+    parameters.SetKeySwitchTechnique(key_switch_technique);
+    std::cout << "Using Keyswitching Technique: " << key_switch_technique << std::endl;
 
     uint32_t approxBootstrapDepth = 4 + 4; //During EvalRaise, Chebyshev, DoubleAngle
 
@@ -129,7 +134,7 @@ void FHEController::generate_context(int log_ring, int log_scale, int log_primes
     write_to_file("../" + parameters_folder + "/level_budget.txt", to_string(level_budget[0]) + "," + to_string(level_budget[1]));
 
     circuit_depth = levelsUsedBeforeBootstrap +
-                    FHECKKSRNS::GetBootstrapDepth(approxBootstrapDepth, level_budget, SPARSE_TERNARY);
+                    FHECKKSRNS::GetBootstrapDepth(approxBootstrapDepth, level_budget, SPARSE_TERNARY) + 1;
 
     cout << endl << "Ciphertexts depth: " << circuit_depth << ", available multiplications: "
          << levelsUsedBeforeBootstrap - 2 << endl;
@@ -321,6 +326,29 @@ void FHEController::generate_rotation_keys(vector<int> rotations, bool serialize
     }
 }
 
+void FHEController::generate_lazy_rotation_keys(vector<int> rotations, bool serialize, std::string filename) {
+    if (serialize && filename.size() == 0) {
+        cout << "Filename cannot be empty when serializing lazy rotation keys." << endl;
+        return;
+    }
+
+    context->EvalLazyRotateKeyGen(key_pair.secretKey, rotations);
+
+    if (serialize) {
+        ofstream rotationKeyFile("../" + parameters_folder + "/rot_" + filename, ios::out | ios::binary);
+        if (rotationKeyFile.is_open()) {
+            if (!context->SerializeEvalLazyAutomorphismKey(rotationKeyFile, SerType::BINARY)) {
+                cerr << "Error writing lazy rotation keys" << std::endl;
+                exit(1);
+            }
+            cout << "Lazy rotation keys \"" << filename << "\" have been serialized" << std::endl;
+        } else {
+            cerr << "Error serializing lazy rotation keys" << "../" + parameters_folder + "/rot_" + filename << std::endl;
+            exit(1);
+        }
+    }
+}
+
 void FHEController::generate_bootstrapping_and_rotation_keys(vector<int> rotations, int bootstrap_slots, bool serialize, const string& filename) {
     if (serialize && filename.empty()) {
         cout << "Filename cannot be empty when serializing bootstrapping and rotation keys." << endl;
@@ -329,6 +357,46 @@ void FHEController::generate_bootstrapping_and_rotation_keys(vector<int> rotatio
 
     generate_bootstrapping_keys(bootstrap_slots);
     generate_rotation_keys(rotations, serialize, filename);
+}
+
+void FHEController::generate_bootstrapping_and_lazy_rotation_keys(vector<int> rotations, int bootstrap_slots, bool serialize, const string& filename) {
+    if (serialize && filename.empty()) {
+        cout << "Filename cannot be empty when serializing bootstrapping and lazy rotation keys." << endl;
+        return;
+    }
+    std::cout << "start boot key gen" << std::endl;
+    generate_bootstrapping_keys(bootstrap_slots);
+    std::cout << "start boot rot gen" << std::endl;
+    generate_lazy_rotation_keys(rotations, false, "");  // Don't serialize here
+
+    if (serialize) {
+        // Serialize bootstrapping keys (HYBRID)
+        ofstream bootstrapKeyFile("../" + parameters_folder + "/bootstrap_" + filename, ios::out | ios::binary);
+        if (bootstrapKeyFile.is_open()) {
+            if (!context->SerializeEvalAutomorphismKey(bootstrapKeyFile, SerType::BINARY)) {
+                cerr << "Error writing bootstrapping rotation keys" << std::endl;
+                exit(1);
+            }
+            cout << "Bootstrapping rotation keys \"bootstrap_" << filename << "\" have been serialized" << std::endl;
+        } else {
+            cerr << "Error serializing bootstrapping rotation keys" << std::endl;
+            exit(1);
+        }
+
+        // Serialize lazy rotation keys (BATCHED)
+        ofstream lazyKeyFile("../" + parameters_folder + "/rot_" + filename, ios::out | ios::binary);
+        if (lazyKeyFile.is_open()) {
+            if (!context->SerializeEvalLazyAutomorphismKey(lazyKeyFile, SerType::BINARY)) {
+                cerr << "Error writing lazy rotation keys" << std::endl;
+                exit(1);
+            }
+            cout << "Lazy rotation keys \"" << filename << "\" have been serialized" << std::endl;
+        } else {
+            cerr << "Error serializing lazy rotation keys" << std::endl;
+            exit(1);
+        }
+    }
+    std::cout << "all generated" << std::endl;
 }
 
 void FHEController::load_bootstrapping_and_rotation_keys(const string& filename, int bootstrap_slots, bool verbose) {
@@ -378,6 +446,71 @@ void FHEController::load_rotation_keys(const string& filename, bool verbose) {
     if (verbose) {
         cout << "(1/1) Rotation keys read!" << endl;
         print_duration(start, "Loading rotation keys");
+        cout << endl;
+    }
+}
+
+void FHEController::load_bootstrapping_and_lazy_rotation_keys(const string& filename, int bootstrap_slots, bool verbose) {
+    if (verbose) cout << endl << "Loading bootstrapping and lazy rotations keys from " << filename << "..." << endl;
+
+    auto start = start_time();
+
+    context->EvalBootstrapSetup(level_budget, {0, 0}, bootstrap_slots);
+
+    if (verbose)  cout << "(1/3) Bootstrapping precomputations completed!" << endl;
+
+    // Load bootstrapping rotation keys (HYBRID)
+    ifstream bootstrapKeyIStream("../" + parameters_folder + "/bootstrap_" + filename, ios::in | ios::binary);
+    if (!bootstrapKeyIStream.is_open()) {
+        cerr << "Cannot read serialization from " << "../" + parameters_folder + "/bootstrap_" << filename << std::endl;
+        exit(1);
+    }
+
+    if (!context->DeserializeEvalAutomorphismKey(bootstrapKeyIStream, SerType::BINARY)) {
+        cerr << "Could not deserialize bootstrapping rotation keys" << std::endl;
+        exit(1);
+    }
+
+    if (verbose) cout << "(2/3) Bootstrapping rotation keys read!" << endl;
+
+    // Load lazy rotation keys (BATCHED)
+    ifstream lazyKeyIStream("../" + parameters_folder + "/rot_" + filename, ios::in | ios::binary);
+    if (!lazyKeyIStream.is_open()) {
+        cerr << "Cannot read serialization from " << "../" + parameters_folder + "/rot_" << filename << std::endl;
+        exit(1);
+    }
+
+    if (!context->DeserializeEvalLazyAutomorphismKey(lazyKeyIStream, SerType::BINARY)) {
+        cerr << "Could not deserialize eval lazy rot key file" << std::endl;
+        exit(1);
+    }
+
+    if (verbose) cout << "(3/3) Lazy rotation keys read!" << endl;
+
+    if (verbose) print_duration(start, "Loading bootstrapping pre-computations + lazy rotations");
+
+    if (verbose) cout << endl;
+}
+
+void FHEController::load_lazy_rotation_keys(const string& filename, bool verbose) {
+    if (verbose) cout << endl << "Loading lazy rotations keys from " << filename << "..." << endl;
+
+    auto start = start_time();
+
+    ifstream rotKeyIStream("../" + parameters_folder + "/rot_" + filename, ios::in | ios::binary);
+    if (!rotKeyIStream.is_open()) {
+        cerr << "Cannot read serialization from " << "../" + parameters_folder + "/" << "rot_" << filename << std::endl;
+        exit(1);
+    }
+
+    if (!context->DeserializeEvalLazyAutomorphismKey(rotKeyIStream, SerType::BINARY)) {
+        cerr << "Could not deserialize eval lazy rot key file" << std::endl;
+        exit(1);
+    }
+
+    if (verbose) {
+        cout << "(1/1) Lazy rotation keys read!" << endl;
+        print_duration(start, "Loading lazy rotation keys");
         cout << endl;
     }
 }
@@ -600,7 +733,8 @@ void FHEController::print(const Ctxt &c, int slots, string prefix) {
     cout << setprecision(3) << fixed;
     cout << "[ ";
 
-    for (int i = 0; i < slots; i += 1) {
+    int max_print = min(32, slots);  // Print at most 32 values
+    for (int i = 0; i < max_print; i += 1) {
         string segno = "";
         if (v[i] > 0) {
             segno = " ";
@@ -609,15 +743,16 @@ void FHEController::print(const Ctxt &c, int slots, string prefix) {
             v[i] = -v[i];
         }
 
+        if (abs(v[i]) < 0.00000001)
+            cout << " 0.0000000000" << ", ";
+        else
+            cout << segno << v[i] << ", ";
+    }
 
-        if (i == slots - 1) {
-            cout << segno << v[i] << " ]";
-        } else {
-            if (abs(v[i]) < 0.00000001)
-                cout << " 0.0000000000" << ", ";
-            else
-                cout << segno << v[i] << ", ";
-        }
+    if (slots > 32) {
+        cout << "... (" << slots << " total) ]";
+    } else {
+        cout << "\b\b ]";  // Remove last ", " and close bracket
     }
 
     cout << endl;
@@ -1189,7 +1324,8 @@ Ctxt FHEController::downsample1024to256(const Ctxt &c1, const Ctxt &c2) {
      * We first juxtapose the values in the rows
      */
     fullpack = context->EvalMult(context->EvalAdd(fullpack, context->EvalRotate(fullpack, 1)), gen_mask(2, fullpack->GetLevel()));
-    fullpack = context->EvalMult(context->EvalAdd(fullpack, context->EvalRotate(context->EvalRotate(fullpack, 1), 1)), gen_mask(4, fullpack->GetLevel()));
+    // fullpack = context->EvalMult(context->EvalAdd(fullpack, context->EvalRotate(context->EvalRotate(fullpack, 1), 1)), gen_mask(4, fullpack->GetLevel()));
+    fullpack = context->EvalMult(context->EvalAdd(fullpack, context->EvalRotate(fullpack, 2)), gen_mask(4, fullpack->GetLevel()));
     fullpack = context->EvalMult(context->EvalAdd(fullpack, context->EvalRotate(fullpack, 4)), gen_mask(8, fullpack->GetLevel()));
     fullpack = context->EvalAdd(fullpack, context->EvalRotate(fullpack, 8));
 
@@ -1219,7 +1355,7 @@ Ctxt FHEController::downsample1024to256(const Ctxt &c1, const Ctxt &c2) {
 
     downsampledchannels = context->EvalRotate(downsampledchannels, (1024 - 256) * 32);
     downsampledchannels = context->EvalAdd(downsampledchannels, context->EvalRotate(downsampledchannels, -8192));
-    downsampledchannels = context->EvalAdd(downsampledchannels, context->EvalRotate(context->EvalRotate(downsampledchannels, -8192), -8192));
+    downsampledchannels = context->EvalAdd(downsampledchannels, context->EvalRotate(downsampledchannels, -16384));
 
     downsampledchannels->SetSlots(8192);
 
@@ -1659,4 +1795,826 @@ void FHEController::bootstrap_precision(const Ctxt &c) {
     Ptxt b = decrypt(bootstrap(c));
 
     cout << "Precision: " << to_string(utils::compute_approx_error(a, b)) << endl;
+}
+/*
+ * ============================================================================
+ * LAZY VERSIONS OF FUNCTIONS (for batched key switching)
+ * ============================================================================
+ */
+
+Ctxt FHEController::add_lazy(const Ctxt &c1, const Ctxt &c2) {
+    return context->EvalLazyAdd(c1, c2);
+}
+
+Ctxt FHEController::mult_lazy(const Ctxt &c1, double d) {
+    Ptxt p = encode(d, c1->GetLevel(), num_slots);
+    return context->EvalMult(c1, p);
+}
+
+Ctxt FHEController::mult_lazy(const Ctxt &c, const Ptxt& p) {
+    return context->EvalMult(c, p);
+}
+
+Ctxt FHEController::bootstrap_lazy(const Ctxt &c, bool timing) {
+    if (static_cast<int>(c->GetLevel()) + 2 < circuit_depth && timing) {
+        cout << "You are bootstrapping with remaining levels! You are at " << to_string(c->GetLevel()) << "/" << circuit_depth - 2 << endl;
+    }
+
+
+    auto start = start_time();
+
+    Ctxt res = context->EvalBootstrap(c);
+
+    if (timing) {
+        print_duration(start, "Bootstrapping " + to_string(c->GetSlots()) + " slots");
+    }
+
+    return res;
+}
+
+Ctxt FHEController::bootstrap_lazy(const Ctxt &c, int precision, bool timing) {
+    if (static_cast<int>(c->GetLevel()) + 2 < circuit_depth) {
+        cout << "You are bootstrapping with remaining levels! You are at " << to_string(c->GetLevel()) << "/" << circuit_depth - 2 << endl;
+    }
+
+    auto start = start_time();
+
+    Ctxt res = context->EvalBootstrap(c, 2, precision);
+
+    if (timing) {
+        print_duration(start, "Double Bootstrapping " + to_string(c->GetSlots()) + " slots");
+    }
+
+
+    return res;
+}
+
+Ctxt FHEController::relu_lazy(const Ctxt &c, double scale, bool timing) {
+    auto start = start_time();
+
+    /*
+     * Max min
+     */
+    Ptxt result;
+    context->Decrypt(key_pair.secretKey, c, &result);
+    vector<double> v = result->GetRealPackedValue();
+
+    //cout << "min: " << *min_element(v.begin(), v.end()) << ", max: " << *max_element(v.begin(), v.end()) << endl;
+    /*
+     * Max min
+     */
+
+    Ctxt res = context->EvalChebyshevFunction([scale](double x) -> double { if (x < 0) return 0; else return (1 / scale) * x; }, c,
+                                              -1,
+                                              1, relu_degree);
+
+    if (timing) {
+        print_duration(start, "ReLU d = " + to_string(relu_degree) + " evaluation");
+    }
+
+    return res;
+}
+
+Ctxt FHEController::relu_wide_lazy(const Ctxt &c, double a, double b, int degree, double scale, bool timing) {
+    auto start = start_time();
+
+    /*
+     * Max min
+     */
+    Ptxt result;
+    context->Decrypt(key_pair.secretKey, c, &result);
+    vector<double> v = result->GetRealPackedValue();
+
+    cout << "min: " << *min_element(v.begin(), v.end()) << ", max: " << *max_element(v.begin(), v.end()) << endl;
+    /*
+     * Max min
+     */
+
+    Ctxt res = context->EvalChebyshevFunction([scale](double x) -> double { if (x < 0) return 0; else return (1 / scale) * x; }, c,
+                                              a,
+                                              b, degree);
+    if (timing) {
+        print_duration(start, "ReLU d = " + to_string(degree) + " evaluation");
+    }
+
+    return res;
+}
+
+Ctxt FHEController::rotsum_lazy(const Ctxt &in, int slots) {
+    Ctxt result = in->Clone();
+
+    for (int i = 0; i < log2(slots); i++) {
+        result = context->EvalLazyAdd(result, context->EvalLazyRotate(result, pow(2, i)));
+    }
+    
+    return context->EvalBatchedKS(result);
+}
+
+Ctxt FHEController::rotsum_padded_lazy(const Ctxt &in, int slots) {
+    Ctxt result = in->Clone();
+
+    for (int i = 0; i < log2(slots); i++) {
+        result = context->EvalLazyAdd(result, context->EvalLazyRotate(result, slots * pow(2, i)));
+    }
+
+    return context->EvalBatchedKS(result);
+}
+
+Ctxt FHEController::repeat_lazy(const Ctxt &in, int slots) {
+    return context->EvalBatchedKS(context->EvalLazyRotate(rotsum_lazy(in, slots), -slots + 1));
+}
+
+
+Ctxt FHEController::convbn_initial_lazy(const Ctxt &in, double scale, bool timing) {
+    auto start = start_time();
+
+    vector<Ctxt> c_rotations(9);
+
+    int img_width = 32;
+    int padding = 1;
+
+    auto in_minus1 = context->EvalBatchedKS(context->EvalLazyRotate(in, -padding));
+    auto in_1 = context->EvalBatchedKS(context->EvalLazyRotate(in, padding));
+    
+    // c_rotations[0] =
+    //     context->EvalLazyRotate(in_minus1, -img_width); // -33 (-32 key-switching required)
+    c_rotations[0] =
+        context->EvalBatchedKS(context->EvalLazyRotate(in_minus1, -img_width)); // -33 (-32 key-switching required)
+
+    // c_rotations[1] =
+    //     context->EvalLazyRotate(in, -img_width); // -32 (-32 key-switching required)
+    c_rotations[1] =
+        context->EvalBatchedKS(context->EvalLazyRotate(in, -img_width)); // -32 (-32 key-switching required)
+
+    // c_rotations[2] =
+    //     context->EvalLazyRotate(in_1, -img_width); // -31 (-32 key-switching required)
+    c_rotations[2] =
+        context->EvalBatchedKS(context->EvalLazyRotate(in_1, -img_width)); // -31 (-32 key-switching required)
+
+    c_rotations[3] = in_minus1; // -1 (no key-switching required)
+
+    c_rotations[4] = in; // 0 (no key-switching required)
+
+    c_rotations[5] = in_1; // 1 (no key-switching required)
+
+    // c_rotations[6] =
+    //     context->EvalLazyRotate(in_minus1, img_width); // 31 (32 key-switching required)
+    c_rotations[6] =
+        context->EvalBatchedKS(context->EvalLazyRotate(in_minus1, img_width)); // 31 (32 key-switching required)
+
+    // c_rotations[7] =
+    //     context->EvalLazyRotate(in, img_width); // 32 (32 key-switching required)
+    c_rotations[7] =
+        context->EvalBatchedKS(context->EvalLazyRotate(in, img_width)); // 32 (32 key-switching required)
+
+    // c_rotations[8] =
+    //     context->EvalLazyRotate(in_1, img_width); // 33 (32 key-switching required)
+    c_rotations[8] =
+        context->EvalBatchedKS(context->EvalLazyRotate(in_1, img_width)); // 33 (32 key-switching required)
+
+    Ptxt bias = encode(read_values_from_file("../weights/conv1bn1-bias.bin", scale), in->GetLevel(), 16384);
+
+    Ctxt finalsum;
+
+    generate_lazy_rotation_keys({1024});
+
+    for (int j = 0; j < 16; j++) {
+        // k=0 case
+        vector<double> values = read_values_from_file("../weights/conv1bn1-ch" +
+                                                                to_string(j) + "-k" + to_string(1) + ".bin", scale);
+        Ptxt encoded = encode(values, in->GetLevel(), 16384);
+        Ctxt sum = context->EvalMult(c_rotations[0], encoded);
+
+        for (int k = 1; k < 9; k++) {
+            values = read_values_from_file("../weights/conv1bn1-ch" +
+                                                          to_string(j) + "-k" + to_string(k+1) + ".bin", scale);
+            encoded = encode(values, in->GetLevel(), 16384);
+            sum = context->EvalLazyAdd(sum, context->EvalMult(c_rotations[k], encoded));
+        }
+
+        // sum = context->EvalBatchedKS(sum);
+
+        Ctxt res = sum->Clone();
+        auto rot1024 = context->EvalBatchedKS(context->EvalLazyRotate(sum, 1024));
+        res = add(res, rot1024);
+        res = add(res, context->EvalBatchedKS(context->EvalLazyRotate(rot1024, 1024)));
+
+        res = mult(res, mask_from_to(0, 1024, res->GetLevel())); // leaves only from~to slots
+
+        if (j == 0) {
+            finalsum = res->Clone();
+        } else {
+            finalsum = context->EvalAdd(finalsum, res);
+        }
+        finalsum = context->EvalBatchedKS(context->EvalLazyRotate(finalsum, 1024));
+    }
+
+    finalsum = context->EvalAdd(finalsum, bias);
+
+    if (timing) {
+        print_duration(start, "Initial layer");
+    }
+
+    return finalsum;
+}
+
+Ctxt FHEController::convbn_lazy(const Ctxt &in, int layer, int n, double scale, bool timing) {
+    auto start = start_time();
+
+    vector<Ctxt> c_rotations(9);
+
+    int img_width = 32;
+    int padding = 1;
+
+
+    auto in_minus1 = context->EvalBatchedKS(context->EvalLazyRotate(in, -padding)); // -1
+    auto in_plus1  = context->EvalBatchedKS(context->EvalLazyRotate(in,  padding)); // +1
+
+    c_rotations[0] = context->EvalLazyRotate(in_minus1, -img_width); // -33 (needs -32 KS at some point)
+    c_rotations[1] = context->EvalLazyRotate(in,       -img_width); // -32
+    c_rotations[2] = context->EvalLazyRotate(in_plus1, -img_width); // -31
+
+    c_rotations[3] = in_minus1; // -1
+    c_rotations[4] = in;        // 0
+    c_rotations[5] = in_plus1;  // +1
+
+    c_rotations[6] = context->EvalLazyRotate(in_minus1,  img_width); // +31 (needs +32 KS)
+    c_rotations[7] = context->EvalLazyRotate(in,         img_width); // +32
+    c_rotations[8] = context->EvalLazyRotate(in_plus1,   img_width); // +33
+
+    Ptxt bias = encode(read_values_from_file(
+        "../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-bias.bin", scale),
+        in->GetLevel(), 16384);
+
+    Ctxt finalsum;
+
+    for (int j = 0; j < 16; j++) {
+        // k=0
+        vector<double> values = read_values_from_file(
+            "../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+            to_string(j) + "-k" + to_string(1) + ".bin", scale);
+        Ptxt encoded = encode(values, in->GetLevel(), 16384);
+
+        Ctxt sum = context->EvalMult(c_rotations[0], encoded);
+
+        // k=1..8
+        for (int k = 1; k < 9; k++) {
+            values = read_values_from_file(
+                "../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                to_string(j) + "-k" + to_string(k+1) + ".bin", scale);
+            encoded = encode(values, in->GetLevel(), 16384);
+
+            sum = context->EvalLazyAdd(sum, context->EvalMult(c_rotations[k], encoded));
+        }
+
+        // sum = context->EvalBatchedKS(sum);
+
+        if (j == 0) {
+            finalsum = sum->Clone();
+        } else {
+            finalsum = context->EvalAdd(finalsum, sum);  
+        }
+
+        finalsum = context->EvalBatchedKS(context->EvalLazyRotate(finalsum, -1024));
+    }
+
+    finalsum = context->EvalAdd(finalsum, bias);
+
+    if (timing) {
+        print_duration(start, "Block " + to_string(layer) + " - convbn" + to_string(n));
+    }
+    return finalsum;
+}
+
+
+Ctxt FHEController::convbn2_lazy(const Ctxt &in, int layer, int n, double scale, bool timing) {
+    auto start = start_time();
+
+    vector<Ctxt> c_rotations;
+
+    int img_width = 16;
+    int padding = 1;
+
+    auto digits = context->EvalFastRotationPrecompute(in);
+
+    //TODO: combinations of rotations in order to perform only 8 rotations
+
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, -padding, context->GetCyclotomicOrder(), digits), -img_width ));
+    c_rotations.push_back(context->EvalFastRotation(in, -img_width, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, padding, context->GetCyclotomicOrder(), digits), -img_width ));
+    c_rotations.push_back(context->EvalFastRotation(in, -padding, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(in);
+    c_rotations.push_back(context->EvalFastRotation(in, padding, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, -padding, context->GetCyclotomicOrder(), digits), img_width));
+    c_rotations.push_back(context->EvalFastRotation(in, img_width, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, padding, context->GetCyclotomicOrder(), digits), img_width ));
+
+    Ptxt bias = encode(read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-bias.bin", scale), circuit_depth-2, 8192);
+
+    Ctxt finalsum;
+
+    for (int j = 0; j < 32; j++) {
+        vector<Ctxt> k_rows;
+
+        for (int k = 0; k < 9; k++) {
+            vector<double> values = read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                                                          to_string(j) + "-k" + to_string(k+1) + ".bin", scale);
+            Ptxt encoded = encode(values, circuit_depth - 2, 8192);
+            k_rows.push_back(context->EvalMult(c_rotations[k], encoded));
+        }
+
+        Ctxt sum = context->EvalAddMany(k_rows);
+        if (j == 0) {
+            finalsum = sum->Clone();
+            finalsum = context->EvalRotate(finalsum, -256);
+        } else {
+            finalsum = context->EvalAdd(finalsum, sum);
+            finalsum = context->EvalRotate(finalsum, -256);
+        }
+
+    }
+
+    finalsum = context->EvalAdd(finalsum, bias);
+
+    if (timing) {
+        print_duration(start, "Block " + to_string(layer) + " - convbn" + to_string(n));
+    }
+
+    return finalsum;
+}
+
+Ctxt FHEController::convbn3_lazy(const Ctxt &in, int layer, int n, double scale, bool timing) {
+    auto start = start_time();
+
+    vector<Ctxt> c_rotations;
+
+    int img_width = 8;
+    int padding = 1;
+
+    auto digits = context->EvalFastRotationPrecompute(in);
+
+    //TODO: combinations of rotations in order to perform only 8 rotations
+
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, -padding, context->GetCyclotomicOrder(), digits), -img_width ));
+    c_rotations.push_back(context->EvalFastRotation(in, -img_width, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, padding, context->GetCyclotomicOrder(), digits), -img_width ));
+    c_rotations.push_back(context->EvalFastRotation(in, -padding, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(in);
+    c_rotations.push_back(context->EvalFastRotation(in, padding, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, -padding, context->GetCyclotomicOrder(), digits), img_width));
+    c_rotations.push_back(context->EvalFastRotation(in, img_width, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, padding, context->GetCyclotomicOrder(), digits), img_width ));
+
+    Ptxt bias = encode(read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-bias.bin", scale), c_rotations[0]->GetLevel(), 4096);
+
+    Ctxt finalsum;
+
+    for (int j = 0; j < 64; j++) {
+        vector<Ctxt> k_rows;
+
+        for (int k = 0; k < 9; k++) {
+            vector<double> values = read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                                                          to_string(j) + "-k" + to_string(k+1) + ".bin", scale);
+            Ptxt encoded = encode(values, c_rotations[0]->GetLevel(), 4096);
+            k_rows.push_back(context->EvalMult(c_rotations[k], encoded));
+        }
+
+        Ctxt sum = context->EvalAddMany(k_rows);
+        if (j == 0) {
+            finalsum = sum->Clone();
+            finalsum = context->EvalRotate(finalsum, -64);
+        } else {
+            finalsum = context->EvalAdd(finalsum, sum);
+            finalsum = context->EvalRotate(finalsum, -64);
+        }
+
+    }
+
+    finalsum = context->EvalAdd(finalsum, bias);
+
+    if (timing) {
+        print_duration(start, "Block" + to_string(layer) + " - convbn" + to_string(n));
+    }
+
+    return finalsum;
+}
+
+Ctxt FHEController::downsample1024to256_lazy(const Ctxt &c1, const Ctxt &c2) {
+
+    c1->SetSlots(32768);
+    c2->SetSlots(32768);
+    num_slots = 16384*2;
+
+    /*
+     * We put the first 16384 and the second 16384 values in a single ciphertext, so that we simplify computations
+     */
+    Ctxt fullpack = add(mult(c1, mask_first_n(16384, c1->GetLevel())), mult(c2, mask_second_n(16384, c2->GetLevel())));
+
+    /*
+     * We first juxtapose the values in the rows
+     */
+    fullpack = context->EvalMult(context->EvalAdd(fullpack, context->EvalDirectRotate(fullpack, 1)), gen_mask(2, fullpack->GetLevel()));
+    // fullpack = context->EvalMult(context->EvalAdd(fullpack, context->EvalRotate(context->EvalRotate(fullpack, 1), 1)), gen_mask(4, fullpack->GetLevel()));
+    fullpack = context->EvalMult(context->EvalAdd(fullpack, context->EvalDirectRotate(fullpack, 2)), gen_mask(4, fullpack->GetLevel()));
+    fullpack = context->EvalMult(context->EvalAdd(fullpack, context->EvalDirectRotate(fullpack, 4)), gen_mask(8, fullpack->GetLevel()));
+    fullpack = context->EvalAdd(fullpack, context->EvalDirectRotate(fullpack, 8));
+    
+    Ctxt downsampledrows = encrypt({0});
+
+
+    /*
+     * Then, the rows themselves (this method is a little bit slower, but requires one Automorphism Key)
+     */
+    for (int i = 0; i < 16; i++) {
+        Ctxt masked = context->EvalMult(fullpack, mask_first_n_mod(16, 1024, i, fullpack->GetLevel()));
+        downsampledrows = context->EvalLazyAdd(downsampledrows, masked);
+        if (i < 15) {
+            fullpack = context->EvalLazyRotate(fullpack, 64 - 16); //Si può fare fast
+        }
+    }
+    downsampledrows = context->EvalBatchedKS(downsampledrows);
+
+    /*
+     * Lastly, the channels
+     */
+    Ctxt downsampledchannels = encrypt({0});
+    for (int i = 0; i < 32; i++) {
+        Ctxt masked = context->EvalMult(downsampledrows, mask_channel(i, downsampledrows->GetLevel()));
+        downsampledchannels = context->EvalAdd(downsampledchannels, masked);
+        downsampledchannels = context->EvalDirectRotate(downsampledchannels, -(1024 - 256));
+    }
+
+    downsampledchannels = context->EvalDirectRotate(downsampledchannels, (1024 - 256) * 32);
+    downsampledchannels = context->EvalAdd(downsampledchannels, context->EvalDirectRotate(downsampledchannels, -8192));
+    downsampledchannels = context->EvalAdd(downsampledchannels, context->EvalDirectRotate(downsampledchannels, -16384));
+
+
+    downsampledchannels->SetSlots(8192);
+
+    return downsampledchannels;
+
+}
+
+
+Ctxt FHEController::downsample256to64_lazy(const Ctxt &c1, const Ctxt &c2) {
+    c1->SetSlots(16384);
+    c2->SetSlots(16384);
+    num_slots = 8192*2;
+    Ctxt fullpack = add(mult(c1, mask_first_n(8192, c1->GetLevel())), mult(c2, mask_second_n(8192, c2->GetLevel())));
+
+    //Affianco tutte le righe
+    fullpack = context->EvalMult(context->EvalAdd(fullpack, context->EvalDirectRotate(fullpack, 1)), gen_mask(2, fullpack->GetLevel()));
+    fullpack = context->EvalMult(context->EvalAdd(fullpack, context->EvalDirectRotate(context->EvalDirectRotate(fullpack, 1), 1)), gen_mask(4, fullpack->GetLevel()));
+    fullpack = context->EvalAdd(fullpack, context->EvalDirectRotate(fullpack, 4));
+    
+    Ctxt downsampledrows = encrypt({0});
+    
+    for (int i = 0; i < 32; i++) {
+        Ctxt masked = context->EvalMult(fullpack, mask_first_n_mod2(8, 256, i, fullpack->GetLevel()));
+        downsampledrows = context->EvalLazyAdd(downsampledrows, masked);
+        if (i < 31) {
+            fullpack = context->EvalLazyRotate(fullpack, 32 - 8);
+        }
+    }
+    downsampledrows = context->EvalBatchedKS(downsampledrows);
+    
+    //print(downsampledrows, 16384);
+    //Qua e giusto
+    //exit(1);
+    
+    Ctxt downsampledchannels = encrypt({0});
+    for (int i = 0; i < 64; i++) {
+        //N.B. se ruoto downsampledrows posso farle fast
+        Ctxt masked = context->EvalMult(downsampledrows, mask_channel_2(i, downsampledrows->GetLevel()));
+        downsampledchannels = context->EvalAdd(downsampledchannels, masked);
+        downsampledchannels = context->EvalDirectRotate(downsampledchannels, -(256 - 64));
+    }
+    
+    //Qua e giusto....
+    //print(downsampledchannels, 16384);
+    //exit(1);
+    
+    downsampledchannels = context->EvalDirectRotate(downsampledchannels, (256 - 64) * 64);
+    downsampledchannels = context->EvalAdd(downsampledchannels, context->EvalDirectRotate(downsampledchannels, -4096));
+    downsampledchannels = context->EvalAdd(downsampledchannels, context->EvalDirectRotate(context->EvalDirectRotate(downsampledchannels, -4096), -4096));
+
+    downsampledchannels->SetSlots(4096);
+
+    return downsampledchannels;
+
+}
+
+Ctxt FHEController::convbn1632sxV2_lazy(const Ctxt &in, int layer, int n, double scale, bool timing) {
+    auto start = start_time();
+
+    vector<Ctxt> c_rotations;
+
+    int img_width = 32;
+    int padding = 1;
+
+    in->SetSlots(16384 * 2);
+
+    auto digits = context->EvalFastRotationPrecompute(in);
+
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, -(img_width), context->GetCyclotomicOrder(), digits), -padding));
+    c_rotations.push_back(context->EvalFastRotation(in, -img_width, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, -(img_width), context->GetCyclotomicOrder(), digits), padding));
+    c_rotations.push_back(context->EvalFastRotation(in, -padding, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(in);
+    c_rotations.push_back(context->EvalFastRotation(in, padding, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, (img_width), context->GetCyclotomicOrder(), digits), -padding));
+    c_rotations.push_back(context->EvalFastRotation(in, img_width, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, (img_width), context->GetCyclotomicOrder(), digits), padding));
+
+    vector<Ctxt> applied_filters16;
+    vector<Ctxt> applied_filters32;
+
+    vector<double> bias1_v = read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-bias1.bin", scale);
+    vector<double> bias2_v = read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-bias2.bin", scale);
+
+    bias1_v.insert(bias1_v.end(), bias2_v.begin(), bias2_v.end());
+
+    Ptxt bias1 = encode(bias1_v, circuit_depth - 10, 16384 * 2);
+
+    Ctxt finalSum;
+
+    for (int j = 0; j < 16; j++) {
+        vector<Ctxt> k_rows;
+
+        for (int k = 0; k < 9; k++) {
+            vector<double> values1 = read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                                                          to_string(j) + "-k" + to_string(k+1) + ".bin", scale);
+            vector<double> values2 = read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                                                            to_string(j+16) + "-k" + to_string(k+1) + ".bin", scale);
+
+            values1.insert(values1.end(), values2.begin(), values2.end());
+
+            k_rows.push_back(context->EvalMult(c_rotations[k], encode(values1, circuit_depth - 10, 16384*2)));
+        }
+
+        Ctxt sum = context->EvalAddMany(k_rows);
+
+        if (j == 0) {
+            finalSum = sum->Clone();
+            finalSum = context->EvalRotate(finalSum, -1024);
+        } else {
+            finalSum = context->EvalAdd(finalSum, sum);
+            finalSum = context->EvalRotate(finalSum, -1024);
+        }
+
+    }
+
+    finalSum = context->EvalRotate(finalSum, 16384);
+    finalSum = context->EvalAdd(finalSum, bias1);
+
+    if (timing) {
+        print_duration(start, "Block " + to_string(layer) + " - convbn" + to_string(n));
+    }
+
+    return finalSum;
+}
+
+Ctxt FHEController::convbn1632dxV2_lazy(const Ctxt &in, int layer, int n, double scale, bool timing) {
+    auto start = start_time();
+
+    in->SetSlots(16384 * 2);
+
+    vector<double> bias1_v = read_values_from_file("../weights/layer" + to_string(layer) + "dx-conv" + to_string(n) + "bn" + to_string(n) + "-bias1.bin", scale);
+    vector<double> bias2_v = read_values_from_file("../weights/layer" + to_string(layer) + "dx-conv" + to_string(n) + "bn" + to_string(n) + "-bias2.bin", scale);
+
+    bias1_v.insert(bias1_v.end(), bias2_v.begin(), bias2_v.end());
+
+    Ptxt bias = encode(bias1_v, circuit_depth - 10, 16384 * 2);
+
+    Ctxt finalSum;
+
+    for (int j = 0; j < 16; j++) {
+        Ctxt k_row;
+
+        vector<double> values1 = read_values_from_file("../weights/layer" + to_string(layer) + "dx-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                                                       to_string(j) + "-k1.bin", scale);
+        vector<double> values2 = read_values_from_file("../weights/layer" + to_string(layer) + "dx-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                                                       to_string(j+16) + "-k1.bin", scale);
+
+        values1.insert(values1.end(), values2.begin(), values2.end());
+
+        k_row = context->EvalMult(in, encode(values1, circuit_depth - 10, 16384*2));
+
+        Ctxt sum = k_row;
+
+        if (j == 0) {
+            finalSum = sum->Clone();
+            finalSum = context->EvalRotate(finalSum, -1024);
+        } else {
+            finalSum = context->EvalAdd(finalSum, sum);
+            finalSum = context->EvalRotate(finalSum, -1024);
+        }
+
+    }
+
+    finalSum = context->EvalRotate(finalSum, 16384);
+    finalSum = context->EvalAdd(finalSum, bias);
+
+    if (timing) {
+        print_duration(start, "Block " + to_string(layer) + " - convbn" + to_string(n));
+    }
+
+    return finalSum;
+}
+
+Ctxt FHEController::convbnV2_lazy(const Ctxt &in, int layer, int n, double scale, bool timing) {
+    auto start = start_time();
+
+    vector<Ctxt> c_rotations;
+
+    int img_width = 32;
+    int padding = 1;
+
+    auto digits = context->EvalFastRotationPrecompute(in);
+
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, -padding, context->GetCyclotomicOrder(), digits), -img_width ));
+    c_rotations.push_back(context->EvalFastRotation(in, -img_width, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, padding, context->GetCyclotomicOrder(), digits), -img_width ));
+    c_rotations.push_back(context->EvalFastRotation(in, -padding, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(in);
+    c_rotations.push_back(context->EvalFastRotation(in, padding, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, -padding, context->GetCyclotomicOrder(), digits), img_width));
+    c_rotations.push_back(context->EvalFastRotation(in, img_width, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, padding, context->GetCyclotomicOrder(), digits), img_width ));
+
+    Ptxt bias = encode(read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-bias.bin", scale), in->GetLevel(), 8192);
+
+    Ctxt finalsum;
+
+    for (int j = 0; j < 16; j++) {
+        vector<Ctxt> k_rows;
+
+        for (int k = 0; k < 9; k++) {
+            vector<double> values = read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                                                          to_string(j) + "-k" + to_string(k+1) + ".bin", scale);
+            Ptxt encoded = encode(values, c_rotations[0]->GetLevel(), 8192);
+            k_rows.push_back(context->EvalMult(c_rotations[k], encoded));
+        }
+
+        Ctxt sum = context->EvalAddMany(k_rows);
+        if (j == 0) {
+            finalsum = sum->Clone();
+            finalsum = context->EvalRotate(finalsum, -512);
+        } else {
+            finalsum = context->EvalAdd(finalsum, sum);
+            finalsum = context->EvalRotate(finalsum, -512);
+        }
+
+    }
+
+    finalsum = context->EvalAdd(finalsum, bias);
+
+    if (timing) {
+        print_duration(start, "Block " + to_string(layer) + " - convbn" + to_string(n));
+    }
+
+    return finalsum;
+}
+
+vector<Ctxt> FHEController::convbn3264sx_lazy(const Ctxt &in, int layer, int n, double scale, bool timing) {
+    auto start = start_time();
+
+    vector<Ctxt> c_rotations;
+
+    int img_width = 16;
+    int padding = 1;
+
+    auto digits = context->EvalFastRotationPrecompute(in);
+
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, -(img_width), context->GetCyclotomicOrder(), digits), -padding));
+    c_rotations.push_back(context->EvalFastRotation(in, -img_width, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, -(img_width), context->GetCyclotomicOrder(), digits), padding));
+    c_rotations.push_back(context->EvalFastRotation(in, -padding, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(in);
+    c_rotations.push_back(context->EvalFastRotation(in, padding, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, (img_width), context->GetCyclotomicOrder(), digits), -padding));
+    c_rotations.push_back(context->EvalFastRotation(in, img_width, context->GetCyclotomicOrder(), digits));
+    c_rotations.push_back(
+            context->EvalRotate(context->EvalFastRotation(in, (img_width), context->GetCyclotomicOrder(), digits), padding));
+
+    vector<Ctxt> applied_filters32;
+    vector<Ctxt> applied_filters64;
+
+
+    Ptxt bias1 = encode(read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-bias1.bin", scale), in->GetLevel(), 8192);
+    Ptxt bias2 = encode(read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-bias2.bin", scale), in->GetLevel(), 8192);
+
+    Ctxt finalSum032;
+    Ctxt finalSum3264;
+
+    for (int j = 0; j < 32; j++) {
+        vector<Ctxt> k_rows032;
+        vector<Ctxt> k_rows3264;
+
+        for (int k = 0; k < 9; k++) {
+            vector<double> values = read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                                                          to_string(j) + "-k" + to_string(k+1) + ".bin", scale);
+            k_rows032.push_back(context->EvalMult(c_rotations[k], encode(values, in->GetLevel(), 8192)));
+
+            values = read_values_from_file("../weights/layer" + to_string(layer) + "-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                                           to_string(j+32) + "-k" + to_string(k+1) + ".bin", scale);
+            k_rows3264.push_back(context->EvalMult(c_rotations[k], encode(values, in->GetLevel(), 8192)));
+        }
+
+        Ctxt sum032 = context->EvalAddMany(k_rows032);
+        Ctxt sum3264 = context->EvalAddMany(k_rows3264);
+
+        if (j == 0) {
+            finalSum032 = sum032->Clone();
+            finalSum032 = context->EvalRotate(finalSum032, -256);
+            finalSum3264 = sum3264->Clone();
+            finalSum3264 = context->EvalRotate(finalSum3264, -256);
+        } else {
+            finalSum032 = context->EvalAdd(finalSum032, sum032);
+            finalSum032 = context->EvalRotate(finalSum032, -256);
+            finalSum3264 = context->EvalAdd(finalSum3264, sum3264);
+            finalSum3264 = context->EvalRotate(finalSum3264, -256);
+        }
+
+    }
+
+    finalSum032 = context->EvalAdd(finalSum032, bias1);
+    finalSum3264 = context->EvalAdd(finalSum3264, bias2);
+
+    if (timing) {
+        print_duration(start, "Block " + to_string(layer) + " - convbnSx" + to_string(n));
+    }
+
+    return {finalSum032, finalSum3264};
+}
+
+vector<Ctxt> FHEController::convbn3264dx_lazy(const Ctxt &in, int layer, int n, double scale, bool timing) {
+    auto start = start_time();
+
+    vector<Ctxt> applied_filters32;
+    vector<Ctxt> applied_filters64;
+
+    Ptxt bias1 = encode(read_values_from_file("../weights/layer" + to_string(layer) + "dx-conv" + to_string(n) + "bn" + to_string(n) + "-bias1.bin", scale), in->GetLevel(), 8192);
+    Ptxt bias2 = encode(read_values_from_file("../weights/layer" + to_string(layer) + "dx-conv" + to_string(n) + "bn" + to_string(n) + "-bias2.bin", scale), in->GetLevel(), 8192);
+
+    Ctxt finalSum032;
+    Ctxt finalSum3264;
+
+    for (int j = 0; j < 32; j++) {
+        vector<Ctxt> k_rows032;
+        vector<Ctxt> k_rows3264;
+
+        vector<double> values = read_values_from_file("../weights/layer" + to_string(layer) + "dx-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                                                      to_string(j) + "-k" + to_string(1) + ".bin", scale);
+        k_rows032.push_back(context->EvalMult(in, encode(values, in->GetLevel(), 8192)));
+
+        values = read_values_from_file("../weights/layer" + to_string(layer) + "dx-conv" + to_string(n) + "bn" + to_string(n) + "-ch" +
+                                       to_string(j+32) + "-k" + to_string(1) + ".bin", scale);
+
+        k_rows3264.push_back(context->EvalMult(in, encode(values, in->GetLevel(), 8192)));
+
+        Ctxt sum032 = context->EvalAddMany(k_rows032);
+        Ctxt sum3264 = context->EvalAddMany(k_rows3264);
+
+        if (j == 0) {
+            finalSum032 = sum032->Clone();
+            finalSum032 = context->EvalRotate(finalSum032, -256);
+            finalSum3264 = sum3264->Clone();
+            finalSum3264 = context->EvalRotate(finalSum3264, -256);
+        } else {
+            finalSum032 = context->EvalAdd(finalSum032, sum032);
+            finalSum032 = context->EvalRotate(finalSum032, -256);
+            finalSum3264 = context->EvalAdd(finalSum3264, sum3264);
+            finalSum3264 = context->EvalRotate(finalSum3264, -256);
+        }
+
+    }
+
+    finalSum032 = context->EvalAdd(finalSum032, bias1);
+    finalSum3264 = context->EvalAdd(finalSum3264, bias2);
+
+    if (timing) {
+        print_duration(start, "Block " + to_string(layer) + " - convbnDx" + to_string(n));
+    }
+
+    return {finalSum032, finalSum3264};
 }
